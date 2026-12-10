@@ -4,9 +4,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
-import '../../../core/router/app_router.dart';
 import '../../../shared/providers/ads_provider.dart';
-import '../../../shared/widgets/wasla_logo.dart' show AdCard, AdCardShimmer, EmptyState;
+import '../../../shared/widgets/wasla_logo.dart' show AdCard, AdCardShimmer, EmptyState, ErrorRetry, adCardHeightForWidth;
 
 class ExploreScreen extends ConsumerStatefulWidget {
   const ExploreScreen({super.key});
@@ -16,9 +15,14 @@ class ExploreScreen extends ConsumerStatefulWidget {
 }
 
 class _ExploreScreenState extends ConsumerState<ExploreScreen> {
-  final _searchCtrl   = TextEditingController();
-  final _scrollCtrl   = ScrollController();
-  bool _isGridView    = true;
+  static const String _scope = 'explore';
+
+  final _searchCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
+  bool _isGridView = true;
+  String? _appliedParamsKey;
+
+  AdsNotifier get _ads => ref.read(adsListProvider(_scope).notifier);
 
   @override
   void initState() {
@@ -26,16 +30,45 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     _scrollCtrl.addListener(_onScroll);
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncRouteParams();
+  }
+
+  /// روابط الرئيسية بتيجي هنا ومعاها فلتر: /explore?category=3 أو ?featured=true.
+  /// قبل كده الشاشة كانت بتتجاهل الباراميترز، فدوس على قسم كان بيوصلك لنفس
+  /// القائمة من غير فلتر.
+  void _syncRouteParams() {
+    final params = GoRouterState.of(context).uri.queryParameters;
+    final key = [params['category'], params['featured'], params['q']].join('|');
+    if (key == _appliedParamsKey) return;
+    _appliedParamsKey = key;
+
+    if (params.isEmpty) return;
+
+    final filter = AdsFilter(
+      categoryId: params['category'],
+      featuredOnly: params['featured'] == 'true',
+      query: params['q'],
+    );
+    if (params['q'] != null) _searchCtrl.text = params['q']!;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _ads.applyFilter(filter);
+    });
+  }
+
   void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
     if (_scrollCtrl.position.pixels >= _scrollCtrl.position.maxScrollExtent - 200) {
-      ref.read(adsNotifierProvider.notifier).load();
+      _ads.load();
     }
   }
 
   void _search(String q) {
-    ref.read(adsNotifierProvider.notifier).applyFilter(
-      AdsFilter(query: q.isNotEmpty ? q : null),
-    );
+    _ads.setQuery(q);
   }
 
   void _showFilters() {
@@ -56,7 +89,11 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final adsState = ref.watch(adsNotifierProvider);
+    final adsState = ref.watch(adsListProvider(_scope));
+
+    final screenWidth = MediaQuery.of(context).size.width;
+    final cardWidth = (screenWidth - 32 - 12) / 2;
+    final cardHeight = adCardHeightForWidth(cardWidth);
 
     return Scaffold(
       backgroundColor: AppColors.neutral50,
@@ -82,6 +119,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                                 onPressed: () {
                                   _searchCtrl.clear();
                                   _search('');
+                                  setState(() {});
                                 },
                               )
                             : null,
@@ -94,7 +132,6 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  // Filter button
                   Material(
                     color: AppColors.white,
                     borderRadius: BorderRadius.circular(12),
@@ -102,12 +139,22 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                       borderRadius: BorderRadius.circular(12),
                       onTap: _showFilters,
                       child: Container(
-                        width: 46, height: 46,
+                        width: 46,
+                        height: 46,
                         decoration: BoxDecoration(
-                          border: Border.all(color: AppColors.neutral200),
+                          border: Border.all(
+                            color: adsState.filter.hasActiveFilters
+                                ? AppColors.primary600
+                                : AppColors.neutral200,
+                          ),
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: const Icon(Icons.tune_rounded, color: AppColors.neutral600),
+                        child: Icon(
+                          Icons.tune_rounded,
+                          color: adsState.filter.hasActiveFilters
+                              ? AppColors.primary600
+                              : AppColors.neutral600,
+                        ),
                       ),
                     ),
                   ),
@@ -121,7 +168,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
               child: Row(
                 children: [
                   Text(
-                    adsState.isLoading ? 'جاري البحث...' : '${adsState.ads.length} نتيجة',
+                    adsState.isLoading
+                        ? 'جاري البحث...'
+                        : 'تم العثور على ${adsState.ads.length} نتيجة',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const Spacer(),
@@ -135,20 +184,32 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
 
             // ── Results ──────────────────────────────────────
             Expanded(
-              child: adsState.isLoading && adsState.ads.isEmpty
-                  ? _buildShimmer()
-                  : adsState.ads.isEmpty
-                      ? EmptyState(
-                          title: AppStrings.noAdsFound,
-                          subtitle: AppStrings.noAdsDesc,
-                          action: TextButton(
-                            onPressed: () => ref.read(adsNotifierProvider.notifier).clearFilters(),
-                            child: const Text('مسح الفلاتر'),
-                          ),
-                        )
-                      : _isGridView
-                          ? _buildGrid(adsState)
-                          : _buildList(adsState),
+              child: adsState.error != null && adsState.ads.isEmpty
+                  ? ErrorRetry(
+                      message: AppStrings.errorAdList,
+                      onRetry: () => _ads.load(refresh: true),
+                    )
+                  : adsState.isLoading && adsState.ads.isEmpty
+                      ? _buildShimmer(cardHeight)
+                      : adsState.ads.isEmpty
+                          ? EmptyState(
+                              title: AppStrings.noAdsFound,
+                              subtitle: AppStrings.noAdsDesc,
+                              action: TextButton(
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  _ads.clearFilters();
+                                },
+                                child: const Text('مسح الفلاتر'),
+                              ),
+                            )
+                          : RefreshIndicator(
+                              color: AppColors.primary600,
+                              onRefresh: () => _ads.load(refresh: true),
+                              child: _isGridView
+                                  ? _buildGrid(adsState, cardHeight)
+                                  : _buildList(adsState),
+                            ),
             ),
           ],
         ),
@@ -156,31 +217,39 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
     );
   }
 
-  Widget _buildShimmer() {
+  Widget _buildShimmer(double cardHeight) {
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.72,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 12,
+        mainAxisExtent: cardHeight,
       ),
       itemCount: 6,
       itemBuilder: (_, __) => const AdCardShimmer(),
     );
   }
 
-  Widget _buildGrid(AdsState adsState) {
+  Widget _buildGrid(AdsState adsState, double cardHeight) {
     return GridView.builder(
       controller: _scrollCtrl,
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.72,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 12,
+        mainAxisExtent: cardHeight,
       ),
       itemCount: adsState.ads.length + (adsState.hasMore ? 1 : 0),
       itemBuilder: (_, i) {
         if (i == adsState.ads.length) {
-          return const Center(child: Padding(
-            padding: EdgeInsets.all(16),
-            child: CircularProgressIndicator(),
-          ));
+          return const Center(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: CircularProgressIndicator(),
+            ),
+          );
         }
         return AdCard(ad: adsState.ads[i]);
       },
@@ -195,10 +264,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
       separatorBuilder: (_, __) => const SizedBox(height: 12),
       itemBuilder: (_, i) {
         if (i == adsState.ads.length) {
-          return const Center(child: Padding(
-            padding: EdgeInsets.all(16),
-            child: CircularProgressIndicator(),
-          ));
+          return const Center(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: CircularProgressIndicator(),
+            ),
+          );
         }
         return AdCard(ad: adsState.ads[i]);
       },
@@ -221,8 +292,8 @@ class _ViewToggle extends StatelessWidget {
       ),
       child: Row(
         children: [
-          _ToggleBtn(icon: Icons.grid_view_rounded,    isActive: isGrid,  onTap: () => onToggle(true)),
-          _ToggleBtn(icon: Icons.view_list_rounded,    isActive: !isGrid, onTap: () => onToggle(false)),
+          _ToggleBtn(icon: Icons.grid_view_rounded, isActive: isGrid, onTap: () => onToggle(true)),
+          _ToggleBtn(icon: Icons.view_list_rounded, isActive: !isGrid, onTap: () => onToggle(false)),
         ],
       ),
     );
@@ -260,9 +331,41 @@ class _FilterSheet extends ConsumerStatefulWidget {
 }
 
 class _FilterSheetState extends ConsumerState<_FilterSheet> {
+  static const String _scope = 'explore';
+  static const double _maxSlider = 50000;
+
   String? _adType;
   double _minPrice = 0;
-  double _maxPrice = 50000;
+  double _maxPrice = _maxSlider;
+
+  @override
+  void initState() {
+    super.initState();
+    // الفلتر الحالي هو نقطة البداية، فالشيت مش بيمسح باقي الفلاتر لما يتفتح.
+    final current = ref.read(adsListProvider(_scope)).filter;
+    _adType = current.adType;
+    _minPrice = current.minPrice ?? 0;
+    _maxPrice = current.maxPrice ?? _maxSlider;
+  }
+
+  void _apply() {
+    final notifier = ref.read(adsListProvider(_scope).notifier);
+    final current = ref.read(adsListProvider(_scope)).filter;
+
+    notifier.applyFilter(
+      current.copyWith(
+        adType: _adType,
+        minPrice: _minPrice > 0 ? _minPrice : null,
+        maxPrice: _maxPrice < _maxSlider ? _maxPrice : null,
+      ),
+    );
+    Navigator.pop(context);
+  }
+
+  void _clearAll() {
+    ref.read(adsListProvider(_scope).notifier).clearFilters();
+    Navigator.pop(context);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -276,10 +379,10 @@ class _FilterSheetState extends ConsumerState<_FilterSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Handle
           Center(
             child: Container(
-              width: 40, height: 4,
+              width: 40,
+              height: 4,
               margin: const EdgeInsets.symmetric(vertical: 14),
               decoration: BoxDecoration(
                 color: AppColors.neutral200,
@@ -291,20 +394,30 @@ class _FilterSheetState extends ConsumerState<_FilterSheet> {
           Text('الفلاتر', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 20),
 
-          // Ad Type
           Text('نوع الإعلان', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 10),
           Wrap(
             spacing: 10,
             children: [
-              _FilterChip(label: 'الكل',    value: null,        selected: _adType == null,       onTap: () => setState(() => _adType = null)),
-              _FilterChip(label: 'معروض',   value: 'offering',  selected: _adType == 'offering', onTap: () => setState(() => _adType = 'offering')),
-              _FilterChip(label: 'مطلوب',   value: 'seeking',   selected: _adType == 'seeking',  onTap: () => setState(() => _adType = 'seeking')),
+              _FilterChip(
+                label: 'الكل',
+                selected: _adType == null,
+                onTap: () => setState(() => _adType = null),
+              ),
+              _FilterChip(
+                label: 'معروض',
+                selected: _adType == 'offering',
+                onTap: () => setState(() => _adType = 'offering'),
+              ),
+              _FilterChip(
+                label: 'مطلوب',
+                selected: _adType == 'seeking',
+                onTap: () => setState(() => _adType = 'seeking'),
+              ),
             ],
           ),
           const SizedBox(height: 20),
 
-          // Price Range
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -317,7 +430,8 @@ class _FilterSheetState extends ConsumerState<_FilterSheet> {
           ),
           RangeSlider(
             values: RangeValues(_minPrice, _maxPrice),
-            min: 0, max: 50000,
+            min: 0,
+            max: _maxSlider,
             divisions: 100,
             activeColor: AppColors.primary600,
             onChanged: (v) => setState(() {
@@ -327,32 +441,18 @@ class _FilterSheetState extends ConsumerState<_FilterSheet> {
           ),
           const SizedBox(height: 24),
 
-          // Buttons
           Row(
             children: [
               Expanded(
                 child: OutlinedButton(
-                  onPressed: () {
-                    setState(() { _adType = null; _minPrice = 0; _maxPrice = 50000; });
-                    ref.read(adsNotifierProvider.notifier).clearFilters();
-                    Navigator.pop(context);
-                  },
+                  onPressed: _clearAll,
                   child: const Text('مسح الكل'),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: ElevatedButton(
-                  onPressed: () {
-                    ref.read(adsNotifierProvider.notifier).applyFilter(
-                      AdsFilter(
-                        adType: _adType,
-                        minPrice: _minPrice > 0 ? _minPrice : null,
-                        maxPrice: _maxPrice < 50000 ? _maxPrice : null,
-                      ),
-                    );
-                    Navigator.pop(context);
-                  },
+                  onPressed: _apply,
                   child: const Text('تطبيق'),
                 ),
               ),
@@ -365,9 +465,8 @@ class _FilterSheetState extends ConsumerState<_FilterSheet> {
 }
 
 class _FilterChip extends StatelessWidget {
-  const _FilterChip({required this.label, required this.value, required this.selected, required this.onTap});
+  const _FilterChip({required this.label, required this.selected, required this.onTap});
   final String label;
-  final String? value;
   final bool selected;
   final VoidCallback onTap;
 

@@ -6,62 +6,8 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/router/app_router.dart';
 import '../../../shared/providers/ads_provider.dart';
-
-// ── Post Ad Draft State ────────────────────────────────────────────
-class PostAdDraft {
-  final int? categoryId;
-  final String? categoryNameAr;
-  final String? adType;
-  final String? title;
-  final String? description;
-  final double? price;
-  final String priceType;
-  final int? cityId;
-  final int? districtId;
-  final double? latitude;
-  final double? longitude;
-  final List<String> photoUrls;
-  final Map<String, dynamic> dynamicFields;
-
-  const PostAdDraft({
-    this.categoryId,
-    this.categoryNameAr,
-    this.adType = 'offering',
-    this.title,
-    this.description,
-    this.price,
-    this.priceType = 'fixed',
-    this.cityId,
-    this.districtId,
-    this.latitude,
-    this.longitude,
-    this.photoUrls = const [],
-    this.dynamicFields = const {},
-  });
-
-  PostAdDraft copyWith({
-    int? categoryId, String? categoryNameAr, String? adType,
-    String? title, String? description, double? price, String? priceType,
-    int? cityId, int? districtId, double? latitude, double? longitude,
-    List<String>? photoUrls, Map<String, dynamic>? dynamicFields,
-  }) => PostAdDraft(
-    categoryId:    categoryId    ?? this.categoryId,
-    categoryNameAr:categoryNameAr?? this.categoryNameAr,
-    adType:        adType        ?? this.adType,
-    title:         title         ?? this.title,
-    description:   description   ?? this.description,
-    price:         price         ?? this.price,
-    priceType:     priceType     ?? this.priceType,
-    cityId:        cityId        ?? this.cityId,
-    districtId:    districtId    ?? this.districtId,
-    latitude:      latitude      ?? this.latitude,
-    longitude:     longitude     ?? this.longitude,
-    photoUrls:     photoUrls     ?? this.photoUrls,
-    dynamicFields: dynamicFields ?? this.dynamicFields,
-  );
-}
-
-final postAdDraftProvider = StateProvider<PostAdDraft>((ref) => const PostAdDraft());
+import '../../../shared/widgets/wasla_logo.dart' show ErrorRetry;
+import '../providers/post_ad_provider.dart';
 
 // ── Select Category Screen ─────────────────────────────────────────
 class SelectCategoryScreen extends ConsumerStatefulWidget {
@@ -100,7 +46,10 @@ class _SelectCategoryScreenState extends ConsumerState<SelectCategoryScreen> {
       ),
       body: categories.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('خطأ: $e')),
+        error: (e, _) => ErrorRetry(
+          message: AppStrings.errorGeneral,
+          onRetry: () => ref.invalidate(categoriesProvider),
+        ),
         data: (cats) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -141,8 +90,7 @@ class _SelectCategoryScreenState extends ConsumerState<SelectCategoryScreen> {
                         mainCat: _selectedMain!,
                         colors: _catColors,
                         onSelect: (sub) {
-                          ref.read(postAdDraftProvider.notifier).state =
-                              ref.read(postAdDraftProvider).copyWith(
+                          ref.read(postAdDraftProvider.notifier).start(
                                 categoryId: sub['id'] as int,
                                 categoryNameAr: sub['name_ar'] as String?,
                               );

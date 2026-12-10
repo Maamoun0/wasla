@@ -12,34 +12,45 @@ final authStateProvider = StreamProvider<AuthState>((ref) {
   return client.auth.onAuthStateChange;
 });
 
-// ── Current Session ──────────────────────────────────────────────
+/// الجلسة الحالية.
+///
+/// قبل كده كانت Provider عادية بتقرأ currentSession مرة واحدة، فمحدش كان
+/// بياخد باله لما المستخدم يعمل logout أو التوكن ينتهي: الواجهة تفضل
+/// شايفة المستخدم مسجّل دخول لحد ما يقفل التطبيق. دلوقتي بنسمع للـstream
+/// فكل اللي بيعتمد عليها بيتحدّث لوحده.
 final currentSessionProvider = Provider<Session?>((ref) {
+  ref.watch(authStateProvider);
   return Supabase.instance.client.auth.currentSession;
 });
 
-// ── Current User ID ──────────────────────────────────────────────
 final currentUserIdProvider = Provider<String?>((ref) {
+  ref.watch(authStateProvider);
   return Supabase.instance.client.auth.currentUser?.id;
 });
 
-// ── Is Logged In ─────────────────────────────────────────────────
 final isLoggedInProvider = Provider<bool>((ref) {
   return ref.watch(currentSessionProvider) != null;
 });
 
-// ── Current User Profile ─────────────────────────────────────────
+/// الملف الشخصي الكامل لصاحب الحساب.
+///
+/// بييجي من RPC `ensure_my_profile` (SECURITY DEFINER) لأن جدول users مش
+/// مقروء بالكامل من التطبيق بعد تقوية الصلاحيات، ورقم التليفون والإيميل
+/// لازم يفضلوا لصاحب الحساب بس.
 final currentUserProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
   final userId = ref.watch(currentUserIdProvider);
   if (userId == null) return null;
 
   final client = ref.watch(supabaseClientProvider);
-  final response = await client
-      .from('users')
-      .select()
-      .eq('id', userId)
-      .single();
+  final res = await client.rpc('ensure_my_profile');
 
-  return response;
+  if (res is List && res.isNotEmpty) {
+    return Map<String, dynamic>.from(res.first as Map);
+  }
+  if (res is Map) {
+    return Map<String, dynamic>.from(res);
+  }
+  return null;
 });
 
 // ── Auth Notifier ─────────────────────────────────────────────────
@@ -48,7 +59,6 @@ class AuthNotifier extends StateNotifier<AsyncValue<void>> {
 
   AuthNotifier(this._client) : super(const AsyncValue.data(null));
 
-  // Send OTP to phone
   Future<void> sendOtp(String phone) async {
     state = const AsyncValue.loading();
     try {
@@ -60,7 +70,6 @@ class AuthNotifier extends StateNotifier<AsyncValue<void>> {
     }
   }
 
-  // Verify OTP
   Future<void> verifyOtp({
     required String phone,
     required String token,
@@ -79,7 +88,6 @@ class AuthNotifier extends StateNotifier<AsyncValue<void>> {
     }
   }
 
-  // Sign in with Google
   Future<void> signInWithGoogle() async {
     state = const AsyncValue.loading();
     try {
@@ -94,7 +102,6 @@ class AuthNotifier extends StateNotifier<AsyncValue<void>> {
     }
   }
 
-  // Sign out
   Future<void> signOut() async {
     state = const AsyncValue.loading();
     try {
@@ -106,26 +113,29 @@ class AuthNotifier extends StateNotifier<AsyncValue<void>> {
     }
   }
 
-  // Update profile
+  /// تعديل الملف الشخصي.
+  ///
+  /// مفيش update مباشر على جدول users بعد تقوية الصلاحيات: الدالة دي
+  /// بتعدّل الاسم والصورة والبايو والمدينة بس، ومش بتقدر تلمس
+  /// user_type ولا is_id_verified ولا trust_score.
   Future<void> updateProfile({
     String? fullName,
     String? avatarUrl,
     String? bio,
     int? cityId,
   }) async {
-    final userId = _client.auth.currentUser?.id;
-    if (userId == null) return;
+    if (_client.auth.currentUser == null) return;
 
-    await _client.from('users').update({
-      if (fullName != null) 'full_name': fullName,
-      if (avatarUrl != null) 'avatar_url': avatarUrl,
-      if (bio != null) 'bio': bio,
-      if (cityId != null) 'city_id': cityId,
-      'updated_at': DateTime.now().toIso8601String(),
-    }).eq('id', userId);
+    await _client.rpc('update_my_profile', params: {
+      'p_full_name': fullName,
+      'p_avatar_url': avatarUrl,
+      'p_bio': bio,
+      'p_city_id': cityId,
+    });
   }
 }
 
-final authNotifierProvider = StateNotifierProvider<AuthNotifier, AsyncValue<void>>(
+final authNotifierProvider =
+    StateNotifierProvider<AuthNotifier, AsyncValue<void>>(
   (ref) => AuthNotifier(ref.watch(supabaseClientProvider)),
 );

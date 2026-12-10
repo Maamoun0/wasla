@@ -11,6 +11,11 @@ import 'core/theme/app_theme.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // ── Cairo Font (google_fonts runtime fetching) ──────────────────
+  // الخط بيتحمّل من google_fonts أول مرة ويتخزّن على الجهاز، فمفيش ملفات
+  // خط في assets. لو أول تشغيل أوفلاين، الثيم بيرجع لخط النظام.
+  AppTheme.configureFonts();
+
   // ── Status Bar Style ──────────────────────────────────────────
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(

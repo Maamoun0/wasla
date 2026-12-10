@@ -1,12 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/router/app_router.dart';
 import '../../../shared/widgets/wasla_logo.dart';
+
+/// مفتاح "شفت شاشات التعريف قبل كده".
+const String kOnboardingSeenKey = 'onboarding_seen';
 
 class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
@@ -41,17 +45,25 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
   Future<void> _navigate() async {
     await Future.delayed(AppDurations.splash);
-
     if (!mounted) return;
 
     final session = Supabase.instance.client.auth.currentSession;
-
     if (session != null) {
       context.go(AppRoutes.home);
-    } else {
-      // Check if first time (onboarding already seen)
-      context.go(AppRoutes.onboarding);
+      return;
     }
+
+    // شاشات التعريف مرة واحدة بس، وبعدها الدخول على طول.
+    var seen = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      seen = prefs.getBool(kOnboardingSeenKey) ?? false;
+    } catch (_) {
+      // لو التخزين مش متاح، نكمّل عادي.
+    }
+    if (!mounted) return;
+
+    context.go(seen ? AppRoutes.auth : AppRoutes.onboarding);
   }
 
   @override
@@ -97,14 +109,14 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      WaslaLogoFull(size: 72, variant: WaslaLogoVariant.white),
+                      const WaslaLogoFull(size: 72, variant: WaslaLogoVariant.white),
                       const SizedBox(height: 16),
                       Text(
                         AppStrings.appTagline,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Colors.white.withOpacity(0.6),
-                          fontSize: 13,
-                        ),
+                              color: Colors.white.withOpacity(0.6),
+                              fontSize: 13,
+                            ),
                       ),
                     ],
                   ),

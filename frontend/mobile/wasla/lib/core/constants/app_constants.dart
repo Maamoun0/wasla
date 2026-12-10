@@ -39,11 +39,11 @@ class AppStrings {
     },
   ];
 
-  // Navigation
+  // Navigation (نفس مسمّيات الموكابس)
   static const String home         = 'الرئيسية';
-  static const String explore      = 'اكتشف';
+  static const String explore      = 'الفئات';
   static const String post         = 'أضف';
-  static const String saved        = 'المحفوظة';
+  static const String saved        = 'المفضلة';
   static const String profile      = 'حسابي';
 
   // Ads
@@ -76,12 +76,43 @@ class AppStrings {
   static const String adPending      = 'إعلانك قيد المراجعة!';
   static const String adPendingDesc  = 'ستُخطَر خلال ساعة عند الموافقة';
 
+  // Post Ad Wizard
+  static const String nextStep        = 'التالي';
+  static const String backStep        = 'السابق';
+  static const String publishNow      = 'انشر الإعلان';
+  static const String publishing      = 'جاري النشر...';
+  static const String adTitle         = 'عنوان الإعلان';
+  static const String adTitleHint     = 'مثال: سباك محترف في المعادي';
+  static const String adDescription   = 'التفاصيل';
+  static const String adDescriptionHint = 'اكتب وصف واضح للخدمة أو السلعة، السعر، والمواعيد';
+  static const String adTypeLabel     = 'نوع الإعلان';
+  static const String photosHint      = 'أضف حتى 8 صور. الصورة الأولى هي الرئيسية';
+  static const String chooseCity      = 'المدينة';
+  static const String chooseDistrict  = 'المنطقة';
+  static const String priceLabel      = 'السعر';
+  static const String priceTypeLabel  = 'طريقة السعر';
+  static const String freePrice       = 'مجاناً';
+  static const String negotiablePrice = 'قابل للتفاوض';
+  static const String fixedPrice      = 'سعر محدد';
+  static const String perHourPrice    = 'في الساعة';
+  static const String perMonthPrice   = 'شهرياً';
+  static const String publishedTitle  = 'إعلانك اتنشر';
+  static const String publishedDesc   = 'إعلانك هيظهر للناس بعد مراجعة سريعة. هتلاقيه في إعلاناتي';
+  static const String goToMyAds       = 'إعلاناتي';
+  static const String goHome          = 'الرئيسية';
+  static const String share           = 'مشاركة';
+  static const String memberSince     = 'انضم منذ';
+  static const String callUnavailable = 'رقم المعلن غير متاح حالياً';
+
   // Errors
   static const String errorGeneral    = 'حدث خطأ. حاول مرة أخرى';
   static const String errorNetwork    = 'تحقق من الاتصال بالإنترنت';
   static const String errorInvalidPhone = 'رقم هاتف غير صحيح';
   static const String errorInvalidOtp   = 'رمز التحقق غير صحيح';
   static const String errorRequired     = 'هذا الحقل مطلوب';
+  static const String errorAdLoad       = 'تعذّر تحميل الإعلان. جرّب تاني';
+  static const String errorAdList       = 'تعذّر تحميل الإعلانات. اسحب لأسفل للمحاولة مرة أخرى';
+  static const String errorPublish      = 'تعذّر نشر الإعلان. تحقق من الاتصال وحاول مرة أخرى';
 }
 
 class AppSizes {

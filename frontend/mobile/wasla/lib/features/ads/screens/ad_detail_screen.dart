@@ -1,16 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:timeago/timeago.dart' as timeago;
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/utils/formatters.dart';
 import '../../../shared/providers/ads_provider.dart';
-import '../../../shared/widgets/wasla_logo.dart' show VerifiedBadge, EmptyState;
-import '../../../shared/widgets/primary_button.dart';
+import '../../../shared/widgets/wasla_logo.dart' show VerifiedBadge, EmptyState, ErrorRetry;
 import '../../../features/auth/providers/auth_provider.dart';
 
 class AdDetailScreen extends ConsumerStatefulWidget {
@@ -23,63 +23,149 @@ class AdDetailScreen extends ConsumerStatefulWidget {
 
 class _AdDetailScreenState extends ConsumerState<AdDetailScreen> {
   final _pageController = PageController();
-  int _currentPhoto    = 0;
-  bool _isFavorited    = false;
-  bool _descExpanded   = false;
+  int _currentPhoto = 0;
+  bool _descExpanded = false;
+  bool _isContacting = false;
 
   @override
   void initState() {
     super.initState();
-    _checkFavorited();
+    _recordView();
   }
 
-  Future<void> _checkFavorited() async {
+  /// تسجيل مشاهدة. قبل كده كان views_count بيتقرأ في إعلاناتي وعمره ما زاد،
+  /// فكل إعلان كان بيقول 0 مشاهدة.
+  Future<void> _recordView() async {
+    final client = ref.read(supabaseClientProvider);
     final uid = ref.read(currentUserIdProvider);
-    if (uid == null) return;
-    final client = ref.read(supabaseClientProvider);
-    final res = await client
-        .from('favorites')
-        .select('id')
-        .eq('user_id', uid)
-        .eq('ad_id', widget.adId)
-        .maybeSingle();
-    if (mounted) setState(() => _isFavorited = res != null);
-  }
-
-  Future<void> _toggleFavorite() async {
-    final uid = ref.read(currentUserIdProvider);
-    if (uid == null) { context.push(AppRoutes.auth); return; }
-    final client = ref.read(supabaseClientProvider);
-    await toggleFavorite(
-      client: client,
-      adId: widget.adId,
-      userId: uid,
-      isFavorited: _isFavorited,
-    );
-    setState(() => _isFavorited = !_isFavorited);
-  }
-
-  Future<void> _contact(Map<String, dynamic> ad, String type) async {
-    final uid    = ref.read(currentUserIdProvider);
-    final client = ref.read(supabaseClientProvider);
-    await logContact(client: client, adId: widget.adId, contactType: type, userId: uid);
-
-    final phone = (ad['users'] as Map?)?['phone'] as String? ?? '';
-    Uri uri;
-    switch (type) {
-      case 'whatsapp':
-        uri = Uri.parse('https://wa.me/${phone.replaceAll('+', '')}');
-      case 'phone':
-        uri = Uri.parse('tel:$phone');
-      default:
-        return;
+    try {
+      await client.from('ad_views').insert({
+        'ad_id': widget.adId,
+        if (uid != null) 'viewer_id': uid,
+      });
+    } catch (_) {
+      // المشاهدة مش حرجة: لو فشلت مفيش داعي نزعج المستخدم.
     }
-    if (await canLaunchUrl(uri)) launchUrl(uri);
   }
 
-  void _report(BuildContext ctx) {
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: const TextStyle(fontFamily: 'Cairo')),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  /// رقم المعلن بييجي من RPC وقت الحاجة بس، ومش جزء من بيانات الإعلان.
+  Future<void> _contact(String type) async {
+    if (_isContacting) return;
+    setState(() => _isContacting = true);
+
+    String? phone;
+    try {
+      final res = await ref.read(supabaseClientProvider).rpc(
+        'get_ad_contact',
+        params: {'p_ad_id': widget.adId, 'p_channel': type},
+      );
+      phone = res is String ? res : null;
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isContacting = false);
+        _snack(AppStrings.errorGeneral);
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() => _isContacting = false);
+
+    if (phone == null || phone.trim().isEmpty) {
+      _snack(AppStrings.callUnavailable);
+      return;
+    }
+
+    final digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    final uri = type == 'whatsapp'
+        ? Uri.parse('https://wa.me/$digits')
+        : Uri.parse('tel:$digits');
+
+    try {
+      // منعملش canLaunchUrl الأول: على أندرويد 11+ بترجع false لو الـqueries
+      // مش متظبطة، فكان الزرار يسكت من غير أي رسالة.
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched) _snack(AppStrings.errorGeneral);
+    } catch (_) {
+      _snack(AppStrings.errorGeneral);
+    }
+  }
+
+  void _showShareSheet(Map<String, dynamic> ad) {
+    final title = ad['title'] as String? ?? '';
+    final price = formatPrice(ad['price'], currency: AppStrings.egp);
+    final city = (ad['cities'] as Map?)?['name_ar'] as String? ?? '';
+    final text = [title, if (price.isNotEmpty) price, if (city.isNotEmpty) city].join('\n');
+
     showModalBottomSheet(
-      context: ctx,
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => Container(
+        padding: EdgeInsets.fromLTRB(24, 0, 24, MediaQuery.of(context).padding.bottom + 24),
+        decoration: const BoxDecoration(
+          color: AppColors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 6,
+                margin: const EdgeInsets.symmetric(vertical: 14),
+                decoration: BoxDecoration(
+                  color: AppColors.neutral200,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+            Text('مشاركة الإعلان', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 16),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.chat_rounded, color: Color(0xFF25D366)),
+              title: const Text('واتساب', style: TextStyle(fontFamily: 'Cairo')),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(text)}');
+                try {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                } catch (_) {
+                  _snack(AppStrings.errorGeneral);
+                }
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.copy_rounded, color: AppColors.neutral600),
+              title: const Text('نسخ التفاصيل', style: TextStyle(fontFamily: 'Cairo')),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                await Clipboard.setData(ClipboardData(text: text));
+                _snack('تم نسخ تفاصيل الإعلان');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _report() {
+    showModalBottomSheet(
+      context: context,
       backgroundColor: Colors.transparent,
       builder: (_) => _ReportSheet(adId: widget.adId),
     );
@@ -91,23 +177,33 @@ class _AdDetailScreenState extends ConsumerState<AdDetailScreen> {
 
     return adAsync.when(
       loading: () => const Scaffold(body: Center(child: CircularProgressIndicator())),
-      error: (e, _) => Scaffold(body: EmptyState(title: 'خطأ في تحميل الإعلان', subtitle: e.toString())),
+      error: (e, _) => Scaffold(
+        appBar: AppBar(),
+        body: ErrorRetry(
+          message: AppStrings.errorAdLoad,
+          onRetry: () => ref.invalidate(adDetailProvider(widget.adId)),
+        ),
+      ),
       data: (ad) {
-        if (ad == null) return const Scaffold(body: EmptyState(title: 'الإعلان غير موجود'));
+        if (ad == null) {
+          return const Scaffold(body: EmptyState(title: 'الإعلان غير موجود'));
+        }
 
-        final media      = (ad['ad_media'] as List?)?.cast<Map<String, dynamic>>() ?? [];
-        final user       = (ad['users'] as Map?) ?? {};
-        final cityName   = (ad['cities'] as Map?)?['name_ar'] as String? ?? '';
-        final distName   = (ad['districts'] as Map?)?['name_ar'] as String? ?? '';
-        final fields     = (ad['ad_fields'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+        final media = (ad['ad_media'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+        final user = ((ad['users'] as Map?) ?? const {}).cast<String, dynamic>();
+        final cityName = (ad['cities'] as Map?)?['name_ar'] as String? ?? '';
+        final distName = (ad['districts'] as Map?)?['name_ar'] as String? ?? '';
+        final fields = (ad['ad_fields'] as List?)?.cast<Map<String, dynamic>>() ?? [];
         final isFeatured = ad['is_featured'] == true;
-        final isUrgent   = ad['is_urgent'] == true;
-        final createdAt  = ad['created_at'] != null
+        final isUrgent = ad['is_urgent'] == true;
+        final createdAt = ad['created_at'] != null
             ? DateTime.tryParse(ad['created_at'] as String)
             : null;
 
-        // Sort media: primary first
-        media.sort((a, b) => (b['is_primary'] == true ? 1 : 0) - (a['is_primary'] == true ? 1 : 0));
+        // الصورة الرئيسية الأول.
+        final sortedMedia = [...media]..sort(
+            (a, b) => (b['is_primary'] == true ? 1 : 0) - (a['is_primary'] == true ? 1 : 0),
+          );
 
         return Scaffold(
           backgroundColor: AppColors.neutral50,
@@ -120,49 +216,71 @@ class _AdDetailScreenState extends ConsumerState<AdDetailScreen> {
                 backgroundColor: AppColors.neutral900,
                 leading: _CircleNavBtn(icon: Icons.arrow_back_ios_rounded, onTap: () => context.pop()),
                 actions: [
-                  _CircleNavBtn(
-                    icon: _isFavorited ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    color: _isFavorited ? AppColors.error : null,
-                    onTap: _toggleFavorite,
-                  ),
-                  _CircleNavBtn(icon: Icons.more_vert_rounded, onTap: () => _report(context)),
+                  _CircleNavBtn(icon: Icons.share_rounded, onTap: () => _showShareSheet(ad)),
+                  _CircleNavBtn(icon: Icons.more_vert_rounded, onTap: _report),
                 ],
                 flexibleSpace: FlexibleSpaceBar(
                   background: Stack(
                     children: [
-                      media.isEmpty
-                          ? Container(color: AppColors.neutral200, child: const Center(child: Icon(Icons.image_outlined, size: 80, color: AppColors.neutral300)))
+                      sortedMedia.isEmpty
+                          ? Container(
+                              color: AppColors.neutral200,
+                              child: const Center(
+                                child: Icon(Icons.image_outlined, size: 80, color: AppColors.neutral300),
+                              ),
+                            )
                           : PageView.builder(
                               controller: _pageController,
-                              itemCount: media.length,
+                              itemCount: sortedMedia.length,
                               onPageChanged: (i) => setState(() => _currentPhoto = i),
                               itemBuilder: (_, i) => CachedNetworkImage(
-                                imageUrl: media[i]['url'] as String,
+                                imageUrl: sortedMedia[i]['url'] as String,
                                 fit: BoxFit.cover,
                                 placeholder: (_, __) => Container(color: AppColors.neutral200),
+                                errorWidget: (_, __, ___) => Container(
+                                  color: AppColors.neutral200,
+                                  child: const Center(
+                                    child: Icon(Icons.broken_image_outlined, size: 48),
+                                  ),
+                                ),
                               ),
                             ),
-                      if (media.length > 1)
+                      if (sortedMedia.length > 1)
                         Positioned(
-                          bottom: 12, left: 0, right: 0,
+                          bottom: 12,
+                          left: 0,
+                          right: 0,
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
-                            children: List.generate(media.length, (i) => AnimatedContainer(
-                              duration: AppDurations.fast,
-                              margin: const EdgeInsets.symmetric(horizontal: 3),
-                              width: i == _currentPhoto ? 20 : 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                color: i == _currentPhoto ? AppColors.white : AppColors.white.withOpacity(0.5),
-                                borderRadius: BorderRadius.circular(3),
+                            children: List.generate(
+                              sortedMedia.length,
+                              (i) => AnimatedContainer(
+                                duration: AppDurations.fast,
+                                margin: const EdgeInsets.symmetric(horizontal: 3),
+                                width: i == _currentPhoto ? 20 : 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: i == _currentPhoto
+                                      ? AppColors.white
+                                      : AppColors.white.withOpacity(0.5),
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
                               ),
-                            )),
+                            ),
                           ),
                         ),
-                      if (isFeatured) Positioned(top: 12, right: 16,
-                        child: _Badge(label: '⭐ مميز', bg: AppColors.accent500)),
-                      if (isUrgent) Positioned(top: 12, right: isFeatured ? 90 : 16,
-                        child: _Badge(label: '🔴 عاجل', bg: AppColors.error)),
+                      if (isFeatured)
+                        const Positioned(
+                          top: 12,
+                          right: 16,
+                          child: _Badge(label: '⭐ مميز', bg: AppColors.accent500),
+                        ),
+                      if (isUrgent)
+                        Positioned(
+                          top: 12,
+                          right: isFeatured ? 90 : 16,
+                          child: const _Badge(label: '🔴 عاجل', bg: AppColors.error),
+                        ),
                     ],
                   ),
                 ),
@@ -174,28 +292,36 @@ class _AdDetailScreenState extends ConsumerState<AdDetailScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // ── Title & Price ──────────────────────
-                      Text(ad['title'] as String? ?? '', style: Theme.of(context).textTheme.headlineSmall),
+                      Text(
+                        ad['title'] as String? ?? '',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
                       const SizedBox(height: 10),
                       _PriceRow(ad: ad),
                       const SizedBox(height: 12),
 
-                      // ── Location & Time ────────────────────
-                      Row(children: [
-                        const Icon(Icons.location_on_rounded, size: 16, color: AppColors.neutral400),
-                        const SizedBox(width: 4),
-                        Text(
-                          [cityName, if (distName.isNotEmpty) distName].join(' — '),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        const SizedBox(width: 12),
-                        const Icon(Icons.access_time_rounded, size: 14, color: AppColors.neutral400),
-                        const SizedBox(width: 4),
-                        Text(
-                          createdAt != null ? timeago.format(createdAt, locale: 'ar') : '',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ]),
+                      Row(
+                        children: [
+                          const Icon(Icons.location_on_rounded, size: 16, color: AppColors.neutral400),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              [cityName, if (distName.isNotEmpty) distName]
+                                  .where((s) => s.isNotEmpty)
+                                  .join(' — '),
+                              style: Theme.of(context).textTheme.bodySmall,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          const Icon(Icons.access_time_rounded, size: 14, color: AppColors.neutral400),
+                          const SizedBox(width: 4),
+                          Text(
+                            createdAt != null ? formatRelative(createdAt) : '',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                       const SizedBox(height: 20),
                       const Divider(),
 
@@ -235,10 +361,13 @@ class _AdDetailScreenState extends ConsumerState<AdDetailScreen> {
 
                       // ── Seller Card ────────────────────────
                       const SizedBox(height: 16),
-                      _SellerCard(user: user, onTap: () {
-                        final sellerId = ad['user_id'] as String?;
-                        if (sellerId != null) context.push('/seller/$sellerId');
-                      }),
+                      _SellerCard(
+                        user: user,
+                        onTap: () {
+                          final sellerId = ad['user_id'] as String?;
+                          if (sellerId != null) context.push('/seller/$sellerId');
+                        },
+                      ),
                     ],
                   ),
                 ),
@@ -248,10 +377,9 @@ class _AdDetailScreenState extends ConsumerState<AdDetailScreen> {
 
           // ── Bottom Action Bar ──────────────────────────────
           bottomNavigationBar: _BottomActionBar(
-            onCall:      () => _contact(ad, 'phone'),
-            onWhatsapp:  () => _contact(ad, 'whatsapp'),
-            onFavorite:  _toggleFavorite,
-            isFavorited: _isFavorited,
+            onCall: () => _contact('phone'),
+            onWhatsapp: () => _contact('whatsapp'),
+            isBusy: _isContacting,
           ),
         );
       },
@@ -260,10 +388,9 @@ class _AdDetailScreenState extends ConsumerState<AdDetailScreen> {
 }
 
 class _CircleNavBtn extends StatelessWidget {
-  const _CircleNavBtn({required this.icon, required this.onTap, this.color});
+  const _CircleNavBtn({required this.icon, required this.onTap});
   final IconData icon;
   final VoidCallback onTap;
-  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -272,12 +399,13 @@ class _CircleNavBtn extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          width: 36, height: 36,
+          width: 36,
+          height: 36,
           decoration: BoxDecoration(
             color: Colors.black.withOpacity(0.4),
             shape: BoxShape.circle,
           ),
-          child: Icon(icon, color: color ?? Colors.white, size: 18),
+          child: Icon(icon, color: Colors.white, size: 18),
         ),
       ),
     );
@@ -286,14 +414,23 @@ class _CircleNavBtn extends StatelessWidget {
 
 class _Badge extends StatelessWidget {
   const _Badge({required this.label, required this.bg});
-  final String label; final Color bg;
+  final String label;
+  final Color bg;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-    decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(20)),
-    child: Text(label, style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
-  );
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(20)),
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontFamily: 'Cairo',
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+          ),
+        ),
+      );
 }
 
 class _PriceRow extends StatelessWidget {
@@ -303,8 +440,12 @@ class _PriceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final priceType = ad['price_type'] as String? ?? 'fixed';
-    final price     = ad['price'];
-    final adType    = ad['ad_type'] as String? ?? 'offering';
+    final adType = ad['ad_type'] as String? ?? 'offering';
+    final suffix = switch (priceType) {
+      'per_hour' => ' / ${AppStrings.perHour}',
+      'per_month' => ' / ${AppStrings.perMonth}',
+      _ => '',
+    };
 
     return Row(
       children: [
@@ -316,21 +457,53 @@ class _PriceRow extends StatelessWidget {
           ),
           child: Text(
             adType == 'offering' ? AppStrings.offering : AppStrings.seeking,
-            style: TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.w700,
-              color: adType == 'offering' ? AppColors.primary600 : AppColors.accent600),
+            style: TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: adType == 'offering' ? AppColors.primary600 : AppColors.accent600,
+            ),
           ),
         ),
         const SizedBox(width: 10),
         if (priceType == 'free')
-          const Text(AppStrings.free, style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w900, fontSize: 22, color: AppColors.success))
-        else if (priceType == 'negotiable' || price == null)
-          const Text(AppStrings.negotiable, style: TextStyle(fontFamily: 'Cairo', color: AppColors.neutral500))
+          const Text(
+            AppStrings.free,
+            style: TextStyle(
+              fontFamily: 'Cairo',
+              fontWeight: FontWeight.w900,
+              fontSize: 22,
+              color: AppColors.success,
+            ),
+          )
+        else if (priceType == 'negotiable' || ad['price'] == null)
+          const Text(
+            AppStrings.negotiable,
+            style: TextStyle(fontFamily: 'Cairo', color: AppColors.neutral500),
+          )
         else
-          RichText(text: TextSpan(style: const TextStyle(fontFamily: 'Cairo'), children: [
-            TextSpan(text: '${(price as num).toStringAsFixed(0)} ',
-              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: AppColors.primary600)),
-            const TextSpan(text: AppStrings.egp, style: TextStyle(fontSize: 13, color: AppColors.neutral500)),
-          ])),
+          Flexible(
+            child: Text.rich(
+              TextSpan(
+                style: const TextStyle(fontFamily: 'Cairo'),
+                children: [
+                  TextSpan(
+                    text: formatPrice(ad['price'], currency: ''),
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.primary600,
+                    ),
+                  ),
+                  TextSpan(
+                    text: ' ${AppStrings.egp}$suffix',
+                    style: const TextStyle(fontSize: 13, color: AppColors.neutral500),
+                  ),
+                ],
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
       ],
     );
   }
@@ -342,13 +515,17 @@ class _DynamicFieldsGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final visible = fields.where((f) {
+      final value = f['value_text'] ?? f['value_number']?.toString() ?? '';
+      return value.toString().isNotEmpty;
+    });
+
     return Wrap(
       spacing: 10,
       runSpacing: 10,
-      children: fields.map((f) {
+      children: visible.map((f) {
         final label = (f['category_fields'] as Map?)?['label_ar'] as String? ?? '';
         final value = f['value_text'] ?? f['value_number']?.toString() ?? '';
-        if (value.toString().isEmpty) return const SizedBox.shrink();
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
@@ -376,10 +553,13 @@ class _SellerCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name       = user['full_name'] as String? ?? 'مستخدم';
-    final avatar     = user['avatar_url'] as String?;
-    final score      = (user['trust_score'] as num?)?.toDouble() ?? 0;
+    final name = user['full_name'] as String? ?? 'مستخدم';
+    final avatar = user['avatar_url'] as String?;
+    final score = (user['trust_score'] as num?)?.toDouble() ?? 0;
     final isVerified = user['is_id_verified'] == true;
+    final joined = user['created_at'] != null
+        ? DateTime.tryParse(user['created_at'] as String)
+        : null;
 
     return GestureDetector(
       onTap: onTap,
@@ -396,25 +576,48 @@ class _SellerCard extends StatelessWidget {
               radius: 26,
               backgroundColor: AppColors.primary50,
               backgroundImage: avatar != null ? NetworkImage(avatar) : null,
-              child: avatar == null ? const Icon(Icons.person_rounded, color: AppColors.primary200, size: 26) : null,
+              child: avatar == null
+                  ? const Icon(Icons.person_rounded, color: AppColors.primary200, size: 26)
+                  : null,
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(children: [
-                    Text(name, style: Theme.of(context).textTheme.titleMedium),
-                    if (isVerified) ...[const SizedBox(width: 6), const VerifiedBadge()],
-                  ]),
-                  Row(children: [
-                    ...List.generate(5, (i) => Icon(
-                      i < score.round() ? Icons.star_rounded : Icons.star_border_rounded,
-                      size: 14, color: AppColors.accent500,
-                    )),
-                    const SizedBox(width: 4),
-                    Text(score.toStringAsFixed(1), style: Theme.of(context).textTheme.labelSmall),
-                  ]),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          name,
+                          style: Theme.of(context).textTheme.titleMedium,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (isVerified) ...[const SizedBox(width: 6), const VerifiedBadge()],
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      ...List.generate(
+                        5,
+                        (i) => Icon(
+                          i < score.round() ? Icons.star_rounded : Icons.star_border_rounded,
+                          size: 14,
+                          color: AppColors.accent500,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(score.toStringAsFixed(1), style: Theme.of(context).textTheme.labelSmall),
+                      if (joined != null) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          '${AppStrings.memberSince} ${formatMonthYear(joined)}',
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                      ],
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -427,9 +630,13 @@ class _SellerCard extends StatelessWidget {
 }
 
 class _BottomActionBar extends StatelessWidget {
-  const _BottomActionBar({required this.onCall, required this.onWhatsapp, required this.onFavorite, required this.isFavorited});
-  final VoidCallback onCall, onWhatsapp, onFavorite;
-  final bool isFavorited;
+  const _BottomActionBar({
+    required this.onCall,
+    required this.onWhatsapp,
+    required this.isBusy,
+  });
+  final VoidCallback onCall, onWhatsapp;
+  final bool isBusy;
 
   @override
   Widget build(BuildContext context) {
@@ -438,36 +645,40 @@ class _BottomActionBar extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppColors.white,
         border: Border(top: BorderSide(color: AppColors.neutral200)),
-        boxShadow: [BoxShadow(color: AppColors.neutral900.withOpacity(0.05), blurRadius: 16, offset: const Offset(0, -4))],
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.neutral900.withOpacity(0.05),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
       ),
       child: Row(
         children: [
-          // Favorite
-          _ActionBtn(icon: isFavorited ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-            color: isFavorited ? AppColors.error : AppColors.neutral400, onTap: onFavorite),
-          const SizedBox(width: 10),
-          // WhatsApp
           Expanded(
             child: SizedBox(
               height: 48,
               child: ElevatedButton.icon(
-                onPressed: onWhatsapp,
+                onPressed: isBusy ? null : onWhatsapp,
                 icon: const Text('💬', style: TextStyle(fontSize: 16)),
                 label: const Text('واتساب'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF25D366),
-                  textStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w700, fontSize: 14),
+                  textStyle: const TextStyle(
+                    fontFamily: 'Cairo',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
                 ),
               ),
             ),
           ),
           const SizedBox(width: 10),
-          // Call
           Expanded(
             child: SizedBox(
               height: 48,
               child: ElevatedButton.icon(
-                onPressed: onCall,
+                onPressed: isBusy ? null : onCall,
                 icon: const Icon(Icons.phone_rounded, size: 18),
                 label: const Text('اتصال'),
               ),
@@ -479,32 +690,13 @@ class _BottomActionBar extends StatelessWidget {
   }
 }
 
-class _ActionBtn extends StatelessWidget {
-  const _ActionBtn({required this.icon, required this.color, required this.onTap});
-  final IconData icon; final Color color; final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => GestureDetector(
-    onTap: onTap,
-    child: Container(
-      width: 48, height: 48,
-      decoration: BoxDecoration(
-        color: AppColors.neutral100,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.neutral200),
-      ),
-      child: Icon(icon, color: color, size: 22),
-    ),
-  );
-}
-
 class _ReportSheet extends ConsumerWidget {
   const _ReportSheet({required this.adId});
   final String adId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final reasons = [
+    const reasons = [
       ('fraud', 'احتيال أو نصب'),
       ('duplicate', 'إعلان مكرر'),
       ('inappropriate', 'محتوى غير لائق'),
@@ -522,29 +714,71 @@ class _ReportSheet extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Center(child: Container(width: 40, height: 4, margin: const EdgeInsets.symmetric(vertical: 14),
-            decoration: BoxDecoration(color: AppColors.neutral200, borderRadius: BorderRadius.circular(2)))),
+          Center(
+            child: Container(
+              width: 40,
+              height: 6,
+              margin: const EdgeInsets.symmetric(vertical: 14),
+              decoration: BoxDecoration(
+                color: AppColors.neutral200,
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+          ),
           Text('الإبلاغ عن الإعلان', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 16),
-          ...reasons.map((r) => ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(r.$2, style: Theme.of(context).textTheme.bodyLarge),
-            trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.neutral400),
-            onTap: () async {
-              final uid = ref.read(currentUserIdProvider);
-              if (uid == null) { Navigator.pop(context); return; }
-              await ref.read(supabaseClientProvider).from('reports').insert({
-                'reporter_id': uid, 'target_type': 'ad', 'target_id': adId, 'reason': r.$1,
-              });
-              if (context.mounted) {
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('تم إرسال البلاغ. شكراً لمساعدتك!', style: TextStyle(fontFamily: 'Cairo')),
-                    backgroundColor: AppColors.success, behavior: SnackBarBehavior.floating),
-                );
-              }
-            },
-          )).toList(),
+          for (final reason in reasons)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(reason.$2, style: Theme.of(context).textTheme.bodyLarge),
+              trailing: const Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 14,
+                color: AppColors.neutral400,
+              ),
+              onTap: () async {
+                final uid = ref.read(currentUserIdProvider);
+                if (uid == null) {
+                  Navigator.pop(context);
+                  context.push(AppRoutes.auth);
+                  return;
+                }
+                try {
+                  await ref.read(supabaseClientProvider).from('reports').insert({
+                        'reporter_id': uid,
+                        'target_type': 'ad',
+                        'target_id': adId,
+                        'reason': reason.$1,
+                      });
+                  if (context.mounted) {
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'تم إرسال البلاغ. شكراً لمساعدتك!',
+                          style: TextStyle(fontFamily: 'Cairo'),
+                        ),
+                        backgroundColor: AppColors.success,
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                } catch (_) {
+                  if (context.mounted) {
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'تعذّر إرسال البلاغ. حاول مرة أخرى',
+                          style: TextStyle(fontFamily: 'Cairo'),
+                        ),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                }
+              },
+            ),
         ],
       ),
     );

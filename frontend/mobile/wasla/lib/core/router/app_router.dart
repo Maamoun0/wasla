@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -68,15 +70,37 @@ class AppRoutes {
   static const String myReviews     = '/profile/reviews';
   static const String settings      = '/settings';
 
-  // Admin
+  // Admin (لوحة التحكم — لسه مش مبنية)
   static const String admin         = '/admin';
 }
 
+/// المسارات اللي محتاجة تسجيل دخول.
+///
+/// كل الباقي مفتوح للزائر: الرئيسية، الفئات، تفاصيل الإعلان، المفضلة
+/// (بتطلب الدخول من جوه الشاشة)، وحسابي (بيوري دعوة لتسجيل الدخول).
+/// قبل كده الجارد كان بيرجّع أي زائر للوجين، فزرار "تصفح بدون تسجيل"
+/// كان بيودّي على نفس الشاشة اللي جاي منها.
+const List<String> _protectedPrefixes = <String>[
+  '/post',
+  '/auth/setup',
+  '/profile/my-ads',
+  '/profile/performance',
+  '/profile/boost',
+  '/profile/subscription',
+  '/profile/verify',
+  '/profile/reviews',
+  '/settings',
+];
+
 // ── Router Provider ─────────────────────────────────────────────
 final routerProvider = Provider<GoRouter>((ref) {
+  final refresh = _AuthRefresh(Supabase.instance.client);
+  ref.onDispose(refresh.dispose);
+
   return GoRouter(
     initialLocation: AppRoutes.splash,
-    debugLogDiagnostics: true,
+    debugLogDiagnostics: false,
+    refreshListenable: refresh,
     redirect: _authGuard,
     routes: [
       // ── Standalone Routes ────────────────────────────────────
@@ -235,21 +259,30 @@ final routerProvider = Provider<GoRouter>((ref) {
 
 // ── Auth Guard ───────────────────────────────────────────────────
 String? _authGuard(BuildContext context, GoRouterState state) {
-  final session = Supabase.instance.client.auth.currentSession;
-  final isLoggedIn = session != null;
+  final isLoggedIn = Supabase.instance.client.auth.currentSession != null;
+  if (isLoggedIn) return null;
 
-  final publicRoutes = [
-    AppRoutes.splash,
-    AppRoutes.onboarding,
-    AppRoutes.auth,
-    AppRoutes.otp,
-  ];
+  final location = state.matchedLocation;
+  final needsAuth = _protectedPrefixes.any(
+    (prefix) => location == prefix || location.startsWith('$prefix/'),
+  );
 
-  final isPublicRoute = publicRoutes.contains(state.matchedLocation);
+  return needsAuth ? AppRoutes.auth : null;
+}
 
-  if (!isLoggedIn && !isPublicRoute) {
-    return AppRoutes.auth;
+// ── Auth Refresh ─────────────────────────────────────────────────
+/// بيعمل refresh للراوتر كل ما حالة الدخول تتغيّر، فالانتقال بعد
+/// تسجيل الخروج أو انتهاء التوكن بيحصل لوحده.
+class _AuthRefresh extends ChangeNotifier {
+  _AuthRefresh(SupabaseClient client) {
+    _subscription = client.auth.onAuthStateChange.listen((_) => notifyListeners());
   }
 
-  return null;
+  late final StreamSubscription<AuthState> _subscription;
+
+  @override
+  void dispose() {
+    _subscription.cancel();
+    super.dispose();
+  }
 }

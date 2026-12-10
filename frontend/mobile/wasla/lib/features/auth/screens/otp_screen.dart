@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pin_code_fields/pin_code_fields.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show AuthException;
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
@@ -43,44 +44,65 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
     });
   }
 
+  void _showError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: const TextStyle(fontFamily: 'Cairo')),
+        backgroundColor: AppColors.error,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+  }
+
   Future<void> _verify() async {
-    if (_otpValue.length < 6) return;
+    if (_otpValue.length < 6 || _isLoading) return;
 
     setState(() => _isLoading = true);
+
     try {
       await ref.read(authNotifierProvider.notifier).verifyOtp(
-        phone: widget.phone,
-        token: _otpValue,
-      );
-
-      if (!mounted) return;
-
-      // Check if new user (needs profile setup)
-      final profile = await ref.read(currentUserProvider.future);
-      if (profile?['full_name'] == null || (profile!['full_name'] as String).isEmpty) {
-        context.go(AppRoutes.profileSetup);
-      } else {
-        context.go(AppRoutes.home);
-      }
-    } catch (e) {
+            phone: widget.phone,
+            token: _otpValue,
+          );
+    } on AuthException {
+      // الرمز غلط أو منتهي — ده الخطأ الوحيد اللي يستاهل الرسالة دي.
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text(
-              'رمز التحقق غير صحيح. حاول مرة أخرى.',
-              style: TextStyle(fontFamily: 'Cairo'),
-            ),
-            backgroundColor: AppColors.error,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-        );
+        _showError(AppStrings.errorInvalidOtp);
         _otpController.clear();
-        setState(() => _otpValue = '');
+        setState(() {
+          _otpValue = '';
+          _isLoading = false;
+        });
       }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
+      return;
+    } catch (_) {
+      // مشكلة شبكة أو سيرفر: منقولش للمستخدم إن الرمز غلط.
+      if (mounted) {
+        _showError(AppStrings.errorNetwork);
+        setState(() => _isLoading = false);
+      }
+      return;
     }
+
+    // المستخدم اتأكد. نشوف عنده ملف شخصي ولا لأ.
+    String? fullName;
+    try {
+      ref.invalidate(currentUserProvider);
+      final profile = await ref.read(currentUserProvider.future);
+      fullName = profile?['full_name'] as String?;
+    } catch (_) {
+      // لو قراءة الملف فشلت، منمنعش الدخول: نكمّل الإعداد.
+      fullName = null;
+    }
+
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+    context.go(
+      (fullName == null || fullName.isEmpty)
+          ? AppRoutes.profileSetup
+          : AppRoutes.home,
+    );
   }
 
   Future<void> _resend() async {
@@ -89,15 +111,17 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
       _startTimer();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('تم إعادة إرسال الرمز', style: TextStyle(fontFamily: 'Cairo')),
+          const SnackBar(
+            content: Text('تم إعادة إرسال الرمز', style: TextStyle(fontFamily: 'Cairo')),
             backgroundColor: AppColors.success,
             behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
         );
       }
-    } catch (_) {}
+    } catch (_) {
+      // قبل كده كان catch فاضي: فشل الإرسال كان بيبان كأنه نجح.
+      if (mounted) _showError('تعذّر إعادة الإرسال. حاول بعد شوية');
+    }
   }
 
   @override

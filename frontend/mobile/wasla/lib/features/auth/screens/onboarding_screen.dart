@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/router/app_router.dart';
 import '../../../shared/widgets/wasla_logo.dart';
-import '../../../shared/widgets/primary_button.dart';
+import 'splash_screen.dart' show kOnboardingSeenKey;
 
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
@@ -34,10 +35,21 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     _Slide(
       emoji: '⚡',
       title: 'تواصل مباشر',
-      desc: 'بدون وسيط — اتصل أو واتساب\nmع المعلن مباشرة بضغطة واحدة',
+      desc: 'بدون وسيط — اتصل أو واتساب\nمع المعلن مباشرة بضغطة واحدة',
       gradientColors: [Color(0xFF15803D), Color(0xFF16A34A)],
     ),
   ];
+
+  Future<void> _finish() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(kOnboardingSeenKey, true);
+    } catch (_) {
+      // التخزين مش متاح: نكمّل عادي.
+    }
+    if (!mounted) return;
+    context.go(AppRoutes.auth);
+  }
 
   void _next() {
     if (_currentPage < _slides.length - 1) {
@@ -46,7 +58,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         curve: Curves.easeInOut,
       );
     } else {
-      context.go(AppRoutes.auth);
+      _finish();
     }
   }
 
@@ -67,7 +79,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
-                onPressed: () => context.go(AppRoutes.auth),
+                onPressed: _finish,
                 child: const Text(
                   'تخطي',
                   style: TextStyle(color: AppColors.neutral400, fontFamily: 'Cairo'),

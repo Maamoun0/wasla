@@ -11,7 +11,7 @@ class BottomNavShell extends StatelessWidget {
 
   static const _tabs = [
     _NavTab(icon: Icons.home_rounded,       label: AppStrings.home,    route: AppRoutes.home),
-    _NavTab(icon: Icons.search_rounded,     label: AppStrings.explore, route: AppRoutes.explore),
+    _NavTab(icon: Icons.grid_view_rounded,   label: AppStrings.explore, route: AppRoutes.explore),
     _NavTab(icon: Icons.add,                label: AppStrings.post,    route: AppRoutes.postCategory, isCenter: true),
     _NavTab(icon: Icons.favorite_rounded,   label: AppStrings.saved,   route: AppRoutes.saved),
     _NavTab(icon: Icons.person_rounded,     label: AppStrings.profile, route: AppRoutes.profile),
